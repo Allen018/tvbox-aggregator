@@ -17,7 +17,7 @@
 ```text
 tvbox-aggregator/
 ├── .github/workflows/
-│   ├── auto-update.yml        # 每日定时调度，产物发布到独立 dist 分支
+│   ├── auto-update.yml        # 每三天定时调度，产物发布到独立 dist 分支
 │   └── keepalive.yml          # 每月一次心跳提交，防止 schedule 被禁用
 ├── config/
 │   ├── sources.yaml           # 人工维护源池（采集站 API + 爬虫站）
@@ -63,7 +63,7 @@ GitHub 代码搜索通道需要认证：本地运行前设置环境变量 `GITHU
 
 ## 订阅直链
 
-> **产物发布机制**：`main` 分支只放代码；GitHub Actions 每天把生成的 `dist/` 以单快照提交发布到独立的 **`dist` 分支**。Cloudflare Pages 的生产分支应设为 `dist`，输出目录 `/`。这样本地 `main` 与远端永远不会因产物更新而分叉，上传代码不需要 rebase 或 force push。
+> **产物发布机制**：`main` 分支只放代码；GitHub Actions 每三天把生成的 `dist/` 以单快照提交发布到独立的 **`dist` 分支**。Cloudflare Pages 的生产分支应设为 `dist`，输出目录 `/`。这样本地 `main` 与远端永远不会因产物更新而分叉，上传代码不需要 rebase 或 force push。
 
 部署到 Cloudflare Pages 并绑定自定义域名后（见下文），将以下地址复制到 TVBox / 影视仓 / FongMi 客户端的「订阅地址」：
 
@@ -135,7 +135,7 @@ GitHub 代码搜索通道需要认证：本地运行前设置环境变量 `GITHU
 
 ### 定时调度
 
-`auto-update.yml` 每日 UTC 0 点（北京时间早 8 点）自动执行一次，另支持 `workflow_dispatch` 手动触发。如需调整频率，修改 cron 即可（GitHub Actions cron 最小粒度为 1 小时）。
+`auto-update.yml` 每三天 UTC 0 点（北京时间早 8 点）自动执行一次，日期为 1/4/7/10/13/16/19/22/25/28，另支持 `workflow_dispatch` 手动触发。如需调整频率，修改 cron 即可（GitHub Actions cron 最小粒度为 1 小时）。
 
 ## 日常维护
 

@@ -2,8 +2,8 @@ name: tvbox-aggregator
 
 on:
   schedule:
-    # 每日一次（UTC 0 点，北京时间早 8 点）
-    - cron: '0 0 * * *'
+    # 每三天一次（UTC 0 点，北京时间早 8 点；日期 1/4/7/10/13/16/19/22/25/28）
+    - cron: '0 0 */3 * *'
   workflow_dispatch:
 
 # 同一工作流禁止重叠运行，避免两个任务同时强推 dist 分支

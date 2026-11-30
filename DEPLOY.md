@@ -85,7 +85,7 @@ git push -u origin main
 
 ### 1.7 调度说明
 
-- **定时**：每日 UTC 0 点（北京时间早 8 点）自动运行，无需操作。
+- **定时**：每三天 UTC 0 点（北京时间早 8 点）自动运行，日期为 1/4/7/10/13/16/19/22/25/28，无需操作。
 - **手动**：随时可在 Actions 页面手动触发。
 - **改频率**：编辑 `.github/workflows/auto-update.yml` 的 cron 字段（最小粒度 1 小时），推送后生效。
 
@@ -148,7 +148,7 @@ git push -u origin main
 
 | 检查项 | 方法 | 预期结果 |
 | :--- | :--- | :--- |
-| 工作流运行 | GitHub Actions 页面 | 每日自动运行，日志全绿，产物自动提交 |
+| 工作流运行 | GitHub Actions 页面 | 每三天自动运行，日志全绿，产物自动提交 |
 | 订阅直链 | 浏览器访问 `https://你的域名/dist/tvbox.json` | 返回 15 条源的 JSON |
 | 诊断文件 | 访问 `https://你的域名/dist/status.json` | 返回测速与探测明细 |
 | 兜底直链 | 访问 `https://cdn.jsdelivr.net/gh/<用户>/<仓库>@main/dist/tvbox.json` | Pages 故障时的备用通道，可访问 |
