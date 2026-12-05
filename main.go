@@ -1,12 +1,12 @@
 // tvbox-aggregator 高性能 TVBox 聚合源系统主入口。
 //
-// 流程：并发抓取采集站 API → m3u8 递归解析与广告识别 → Range 分片测速 →
-// 结果清洗打标 → 输出多版本订阅配置与诊断文件。
+// 流程：并发抓取订阅配置 → 展开站点 → 全源 TTFB 连接探测 →
+// 结果清洗打标 → 输出订阅配置与诊断文件。
 //
 // 调度策略：
-//   - 采集站：全量测速（并发 100，单源 5s 熔断）；
-//   - 爬虫站：免测（播放地址需客户端侧 spider jar 解析，服务端无法测速）；
-//   - 白名单源：免测速，仅做存活探测并置顶标注 [国内直连]。
+//   - 全部源：统一做 HTTP TTFB 探测（并发 100，单源 5s 熔断）；
+//   - 不再解析 m3u8、不再下载分片、不再做播放带宽测速；
+//   - 白名单源：免探测，仅做存活探测并置顶标注 [国内直连]。
 package main
 
 import (
@@ -38,10 +38,8 @@ const (
 	concurrency = 100
 	// fetchTimeout 单次抓取超时。
 	fetchTimeout = 10 * time.Second
-	// probeTimeout 单源测速熔断超时。
+	// probeTimeout 单源 TTFB 探测熔断超时。
 	probeTimeout = 5 * time.Second
-	// probeSamples 每个源提取的 m3u8 候选数。
-	probeSamples = 3
 )
 
 func main() {
@@ -73,7 +71,7 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 	}
 
 	f := fetcher.New(fetchTimeout)
-	prober := tester.NewProber(f.Client(), probeTimeout)
+	prober := tester.NewTTFBProber(f.Client(), probeTimeout)
 
 	// ---- 自动发现（GitHub 搜索 + clbug 聚合页 + 索引站）----
 	// 发现源经观察期（连续 2 轮成功）才晋升，人工源保持最高信任级
@@ -165,33 +163,12 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 		go func() {
 			defer wg.Done()
 			for src := range jobs {
-				resCh <- testSource(ctx, f, prober, src)
+				resCh <- testSource(ctx, prober, src)
 			}
 		}()
 	}
 
-	// 爬虫站延迟探测（并发 TTFB 探测，用于订阅内排序）
-	var spiderSources []model.SourceConfig
 	for _, src := range allSources {
-		if src.Type == "spider" {
-			spiderSources = append(spiderSources, src)
-		}
-	}
-	spiderProbes := probeSpiderLatency(ctx, f, spiderSources)
-
-	for _, src := range allSources {
-		if src.Type == "spider" {
-			// 爬虫站：免测速，使用延迟探测结果
-			if p, ok := spiderProbes[src.URL]; ok && p != nil {
-				resCh <- p
-			} else {
-				resCh <- &model.TestResult{
-					Name: src.Name, URL: src.URL, Status: model.StatusUnknown,
-					CheckedAt: time.Now().UTC(),
-				}
-			}
-			continue
-		}
 		if src.Skip || isWhitelisted(src, wlURLs) {
 			// 跳过源 / 白名单源：免测速，直接记录
 			resCh <- &model.TestResult{
@@ -226,88 +203,22 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 	return nil
 }
 
-// testSource 执行单源完整测速：拉取列表 → 提取 m3u8 → 解析与测速 → 组装结果。
-func testSource(ctx context.Context, f *fetcher.Fetcher, prober *tester.Prober, src model.SourceConfig) *model.TestResult {
+// testSource 执行单源连接速度探测：GET 请求测量 TTFB，按 HTTP 状态分类。
+func testSource(ctx context.Context, prober *tester.TTFBProber, src model.SourceConfig) *model.TestResult {
 	base := &model.TestResult{
 		Name: src.Name, URL: src.URL, Status: model.StatusFailed, CheckedAt: time.Now().UTC(),
 	}
 
-	vl, err := f.FetchVodList(ctx, src.URL, src.Headers)
+	res, err := prober.Probe(ctx, src.URL, src.Headers)
+	base.TTFBMs = res.TTFBMs
 	if err != nil {
 		base.Status = classify(err)
 		base.Error = err.Error()
 		return base
 	}
 
-	// 新鲜度：取列表中最新的 vod_time；超过 60 天直接判为陈旧源，不再浪费播放测速。
-	freshDays := -1
-	var newest time.Time
-	for _, item := range vl.List {
-		t := model.ParseVodTime(item.Time)
-		if !t.IsZero() && t.After(newest) {
-			newest = t
-		}
-	}
-	if !newest.IsZero() {
-		d := int(time.Since(newest).Hours() / 24)
-		if d < 0 {
-			d = 0
-		}
-		freshDays = d
-		base.FreshDays = d
-		if d > 60 {
-			base.Status = model.StatusStale
-			base.Error = fmt.Sprintf("影片资源陈旧，最新影片为 %d 天前", d)
-			return base
-		}
-	}
-
-	// 列表接口常不带播放地址（只有 vod_id），回退 ac=detail 补齐后再提取 m3u8
-	if len(fetcher.ExtractPlayURLs(vl, 1)) == 0 {
-		if detailed := f.FetchVodDetail(ctx, src.URL, src.Headers, vl.List); len(detailed) > 0 {
-			vl.List = detailed
-		}
-	}
-
-	playURLs := fetcher.ExtractPlayURLs(vl, probeSamples)
-	if len(playURLs) == 0 {
-		base.Error = "未提取到 m3u8 播放地址"
-		return base
-	}
-
-	// 依次尝试候选 m3u8，任一成功即采用（不同影片互为备份）
-	var ana *tester.AnalyzeResult
-	var analyzeErr error
-	for _, u := range playURLs {
-		ana, analyzeErr = prober.Analyze(ctx, u, src.Headers)
-		if analyzeErr == nil {
-			break
-		}
-	}
-	if analyzeErr != nil {
-		base.Status = classify(analyzeErr)
-		base.Error = analyzeErr.Error()
-		return base
-	}
-
 	base.Status = model.StatusOK
-	base.SpeedMBps = ana.Probe.SpeedMBps
-	base.TTFBMs = ana.Probe.TTFBMs
-	base.RangeOK = ana.Probe.RangeOK
-	base.Samples = ana.Samples
-	if ana.Ad.Suspicious() {
-		// 含广告：降权保留，不剔除
-		base.Status = model.StatusAd
-		base.AdTag = true
-	}
-	base.Score = model.Score(model.ScoreInput{
-		SpeedMBps: base.SpeedMBps,
-		TTFBMs:    base.TTFBMs,
-		FreshDays: freshDays,
-		Stability: 1,
-		Ad:        base.AdTag,
-		JarOK:     true, // 采集站不依赖 JAR
-	})
+	base.Score = model.Score(base.TTFBMs)
 	return base
 }
 
@@ -321,52 +232,6 @@ func classify(err error) string {
 		}
 	}
 	return model.StatusFailed
-}
-
-// probeSpiderLatency 对爬虫站做延迟探测（GET 站点地址，测量 TTFB），
-// 用于订阅内爬虫站按延迟升序排序。海外 403/503 属预期内，标记封锁但保留。
-func probeSpiderLatency(ctx context.Context, f *fetcher.Fetcher, spiders []model.SourceConfig) map[string]*model.TestResult {
-	probes := make(map[string]*model.TestResult, len(spiders))
-	var wg sync.WaitGroup
-	var mu sync.Mutex              // 并发写 map 必须加锁，否则 runtime 会 fatal error: concurrent map writes
-	sem := make(chan struct{}, 20) // 并发收敛，爬虫站数量少、成本极低
-	for _, src := range spiders {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(src model.SourceConfig) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			defer cancel()
-			res := &model.TestResult{
-				Name: src.Name, URL: src.URL, Status: model.StatusFailed,
-				CheckedAt: time.Now().UTC(),
-			}
-			start := time.Now()
-			body, status, err := f.FetchRaw(pctx, src.URL, src.Headers)
-			res.TTFBMs = int64(time.Since(start).Milliseconds())
-			if res.TTFBMs <= 0 {
-				// 时钟精度兜底：本地回环响应可能低于时钟粒度，记 1ms
-				res.TTFBMs = 1
-			}
-			switch {
-			case err != nil:
-				res.Error = err.Error() // 网络层失败：源大概率已失效
-			case status == http.StatusOK && len(body) > 0:
-				res.Status = model.StatusOK
-			case status == http.StatusForbidden || status == http.StatusServiceUnavailable:
-				res.Status = model.StatusBlocked
-				res.Error = "海外 IP 封锁（预期内，国内可直连）"
-			default:
-				res.Error = fmt.Sprintf("HTTP %d，响应异常", status)
-			}
-			mu.Lock()
-			probes[src.URL] = res
-			mu.Unlock()
-		}(src)
-	}
-	wg.Wait()
-	return probes
 }
 
 // processSubscriptions 处理全部订阅式源：并发抓取配置、提取站点、一层展开子订阅地址。

@@ -252,12 +252,12 @@ func (b *Builder) toSite(src model.SourceConfig, res *model.TestResult, whitelis
 		s.Status = res.Status
 		s.Score = res.Score
 		if src.Type != "spider" {
-			// 爬虫站无测速数据，不输出速度类标签
+			// 爬虫站不做探测，不输出连接质量标签
 			switch {
 			case res.Status == model.StatusOK:
-				tags = append(tags, fmt.Sprintf("🚀 %.1fMB/s", res.SpeedMBps))
+				tags = append(tags, fmt.Sprintf("🚀 %dms", res.TTFBMs))
 			case res.Status == model.StatusAd:
-				tags = append(tags, fmt.Sprintf("⚠️含广告 %.1fMB/s", res.SpeedMBps))
+				tags = append(tags, fmt.Sprintf("⚠️含广告 %dms", res.TTFBMs))
 			case res.Status == model.StatusBlocked:
 				tags = append(tags, "🔒海外封锁")
 			case res.Status == model.StatusFailed:
@@ -394,10 +394,10 @@ func sortSpiderDiverse(spider []model.Site) []model.Site {
 // 清洗规则：
 //   - 采集站仅保留测速成功且无广告者（失效/封锁/含广告剔除）；
 //   - 白名单源仅保留存活探测通过者；
-//   - 爬虫站免测保留（无实测速度，不参与速度排序）。
+//   - 爬虫站免测保留（不参与连接质量排序）。
 //
-// 排序与名额：白名单源（国内直连）置顶，爬虫站保底，
-// 测速成功源按综合评分（实测带宽 × 0.7 + 响应速度 × 0.3）降序填充剩余名额，
+// 排序与名额：白名单源（国内直连）置顶，爬虫站填剩余名额，
+// 探测成功源按 TTFB 评分（100ms 满分、5s 归零）降序填充，
 // 总数量截取前 topN。
 func (b *Builder) buildSubscription(sites []model.Site, probes map[string]*model.WhitelistProbe, topN int) *model.TVBoxConfig {
 	if topN <= 0 {

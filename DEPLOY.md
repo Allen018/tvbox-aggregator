@@ -70,7 +70,7 @@ git push -u origin main
 2. 点击 **Run workflow**（分支选 main），手动执行一次。
 3. 观察日志各步骤：
    - ✅ 检出代码、设置 Go（依赖缓存）、构建成功
-   - ✅ 运行聚合测速：输出加载源池、测速统计、发现通道日志
+   - ✅ 运行 TTFB 聚合探测：输出加载源池、连接统计、发现通道日志
    - ✅ 发布快照到 dist 分支：显示 `已发布 dist 分支快照`，`main` 分支不会被修改
 
 ### 1.6 验证提交结果
@@ -150,7 +150,7 @@ git push -u origin main
 | :--- | :--- | :--- |
 | 工作流运行 | GitHub Actions 页面 | 每三天自动运行，日志全绿，产物自动提交 |
 | 订阅直链 | 浏览器访问 `https://你的域名/dist/tvbox.json` | 返回 15 条源的 JSON |
-| 诊断文件 | 访问 `https://你的域名/dist/status.json` | 返回测速与探测明细 |
+| 诊断文件 | 访问 `https://你的域名/dist/status.json` | 返回 TTFB 探测与存活明细 |
 | 兜底直链 | 访问 `https://cdn.jsdelivr.net/gh/<用户>/<仓库>@main/dist/tvbox.json` | Pages 故障时的备用通道，可访问 |
 | 客户端实测 | TVBox/影视仓粘贴订阅地址 | 线路列表正常加载，搜索可用 |
 | 同步验证 | 客户端刷新订阅后对比线路列表 | 与最新 `tvbox.json` 一致 |
@@ -174,6 +174,6 @@ git push -u origin main
 ## 6. 日常维护
 
 1. **巡检**：每月查看一次 `dist/status.json`，核对失效/海外封锁源。
-2. **源池更新**：在 `config/sources.yaml` 追加可用采集站、更新 `config/whitelist.yaml`，下轮自动测速入榜。
+2. **源池更新**：在 `config/sources.yaml` 追加可用订阅源、更新 `config/whitelist.yaml`，下轮自动探测入榜。
 3. **发现通道**：按 `config/discover.yaml` 维护索引站列表；稳定发现源可复制到 `sources.yaml` 提升为人工信任级。
 4. **合规**：仓库公开时，切勿在配置或代码中硬编码个人隐私、付费 Token 或私有代理密码。

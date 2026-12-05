@@ -9,7 +9,6 @@ package model
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -428,59 +427,14 @@ type SubscriptionProbe struct {
 	CheckedAt time.Time `json:"checked_at"`
 }
 
-// ScoreInput 多维评分输入。无法测速的 type 3 站点速度/新鲜度记为未知，
-// 由调用方把 SpeedMBps/FreshKnown 置零，评分自然落后于实测源。
-type ScoreInput struct {
-	SpeedMBps float64
-	TTFBMs    int64
-	FreshDays int     // -1 表示未知
-	Stability float64 // 0~1，本轮默认 1
-	JarOK     bool    // 依赖 JAR 可用（对 type 3 有区分度）
-	Ad        bool
-}
-
-// Score 归一化多维评分（0~100）：
-// 速度 40% + 新鲜度 20% + TTFB 15% + 稳定性 10% + JAR 可用性 5% + 广告降权 5%。
-// 未设置的维度按中性值 0.5 处理，避免未知信息被当成最差。
-func Score(in ScoreInput) float64 {
-	// 速度：log 归一化到 20MB/s，避免单个高速源碾压
-	speed := 0.5
-	if in.SpeedMBps > 0 {
-		speed = math.Log1p(in.SpeedMBps) / math.Log1p(20)
-		if speed > 1 {
-			speed = 1
-		}
+// Score 连接速度评分：仅基于 TTFB，归一化到 0~100。
+// 100ms 满分，5 秒为 0；未探测到（≤0）记 0。
+func Score(ttfbMs int64) float64 {
+	if ttfbMs <= 0 {
+		return 0
 	}
-	// 新鲜度：≤7 天满分，30 天 0.7，60 天 0.3，>60 天 0；未知取 0.5
-	fresh := 0.5
-	if in.FreshDays >= 0 {
-		switch d := in.FreshDays; {
-		case d <= 7:
-			fresh = 1
-		case d <= 30:
-			fresh = 1 - float64(d-7)/23*0.3
-		case d <= 60:
-			fresh = 0.7 - float64(d-30)/30*0.4
-		default:
-			fresh = 0
-		}
+	if ttfbMs >= 5000 {
+		return 0
 	}
-	// TTFB：5s 以上记 0
-	ttfb := 0.5
-	if in.TTFBMs >= 0 {
-		ttfb = 1 - math.Min(float64(in.TTFBMs), 5000)/5000
-	}
-	stable := in.Stability
-	if stable <= 0 || stable > 1 {
-		stable = 0.5
-	}
-	jar := 0.5
-	if in.JarOK {
-		jar = 1
-	}
-	ad := 1.0
-	if in.Ad {
-		ad = 0
-	}
-	return 100 * (0.40*speed + 0.20*fresh + 0.15*ttfb + 0.10*stable + 0.05*jar + 0.05*ad)
+	return 100 * (1 - float64(ttfbMs)/5000)
 }
