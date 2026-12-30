@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"tvbox-aggregator/internal/filter"
 	"tvbox-aggregator/internal/model"
 )
 
@@ -156,9 +157,12 @@ func (b *Builder) Build(
 		wlURLs[e.URL] = e
 	}
 
-	// 组装站点条目
+	// 组装站点条目（成人色情源在入口处再次兜底过滤，防止任何来源漏网）
 	var sites []model.Site
 	for _, src := range sources {
+		if filter.IsAdultSource(src) {
+			continue
+		}
 		sites = append(sites, b.toSite(src, results[src.URL], wlURLs[src.URL].Name != "", discovered[src.URL]))
 	}
 	// 白名单中不在源池的条目也输出
@@ -167,7 +171,7 @@ func (b *Builder) Build(
 		existing[s.SourceURL] = true
 	}
 	for _, e := range whitelist {
-		if existing[e.URL] {
+		if filter.IsAdultWhitelist(e) || existing[e.URL] {
 			continue
 		}
 		outType := e.Type
@@ -406,6 +410,10 @@ func (b *Builder) buildSubscription(sites []model.Site, probes map[string]*model
 	var wl, ranked, spider []model.Site
 	spiderSeen := map[string]bool{}
 	for _, s := range sites {
+		// 成人色情源屏蔽（名称/key/api/ext/jar/分类多层识别，任何来源一律剔除）
+		if filter.IsAdultSite(s) {
+			continue
+		}
 		// 内容类别 + 网盘站 + 非点播工具站识别（名称+key/api/ext 三层）
 		// 部分站点的排除关键词在 key 里而 name 被美化过，两者都要检查。
 		if isExcludedCategory(s.Name+" "+s.Key) || isWebDisk(s) || isNonVod(s) {
@@ -555,6 +563,9 @@ func (b *Builder) buildStatus(
 		Subscriptions: []model.SubscriptionProbe{},
 	}
 	for _, src := range sources {
+		if filter.IsAdultSource(src) {
+			continue // 诊断产物同样不展示成人色情源
+		}
 		rep.Summary.Total++
 		res := results[src.URL]
 		if res == nil {
@@ -578,6 +589,9 @@ func (b *Builder) buildStatus(
 		}
 	}
 	for _, e := range whitelist {
+		if filter.IsAdultWhitelist(e) {
+			continue
+		}
 		rep.Summary.Whitelist++
 		if p, ok := probes[e.URL]; ok && p != nil {
 			rep.Whitelist = append(rep.Whitelist, *p)

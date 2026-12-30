@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"tvbox-aggregator/internal/fetcher"
+	"tvbox-aggregator/internal/filter"
 	"tvbox-aggregator/internal/model"
 )
 
@@ -123,14 +124,20 @@ func (d *Discoverer) Run(ctx context.Context, existing map[string]bool, prev []m
 		candidates = append(candidates, found...)
 	}
 
-	// 上轮观察池（含未晋升候选）作为跟踪基础
+	// 上轮观察池（含未晋升候选）作为跟踪基础；成人色情源直接剔除
 	tracked := make(map[string]*model.SourceConfig, len(prev)+len(candidates))
+	blockedAdult := 0
 	for i := range prev {
 		p := prev[i]
-		if p.URL != "" {
-			entry := p
-			tracked[p.URL] = &entry
+		if p.URL == "" {
+			continue
 		}
+		if filter.IsAdultSource(p) || filter.IsAdultURL(p.URL) {
+			blockedAdult++
+			continue
+		}
+		entry := p
+		tracked[p.URL] = &entry
 	}
 
 	// 新候选去重 + 排除已有源 + 合入跟踪池
@@ -141,17 +148,24 @@ func (d *Discoverer) Run(ctx context.Context, existing map[string]bool, prev []m
 		if c == "" || seen[c] || existing[c] {
 			continue
 		}
+		if filter.IsAdultURL(c) {
+			blockedAdult++
+			continue
+		}
 		seen[c] = true
 		unique = append(unique, c)
 	}
 	for url := range tracked {
-		if url == "" || seen[url] {
+		if url == "" || seen[url] || filter.IsAdultURL(url) {
 			continue
 		}
 		seen[url] = true
 		unique = append(unique, url)
 	}
 	sort.Strings(unique)
+	if blockedAdult > 0 {
+		log.Printf("发现阶段已屏蔽成人色情候选/历史源 %d 个", blockedAdult)
+	}
 	log.Printf("发现候选源 %d 个（含上轮观察池 %d），开始验证", len(unique), len(tracked))
 
 	// 并发验证（受总时限约束）
@@ -218,16 +232,38 @@ func (d *Discoverer) validateAll(ctx context.Context, candidates []string) map[s
 //   - 若候选本身是 TVBox 订阅配置（sites / urls），作为 subscription 收录；
 //   - 否则按采集站 API 探测标准端点（HTTP 200 + 合法 JSON + 有视频列表）。
 func (d *Discoverer) validate(ctx context.Context, candidate string) *model.SourceConfig {
+	// 成人色情候选直接拒绝，不发起探测。
+	if filter.IsAdultURL(candidate) {
+		return nil
+	}
 	// 订阅配置优先：clbug 页面给出的都是订阅地址，不能按采集 API 探测。
 	if res, err := d.fetcher.FetchSubscription(ctx, candidate, nil); err == nil &&
 		(len(res.Sites) > 0 || len(res.URLs) > 0) {
-		return &model.SourceConfig{
+		// 配置内含成人色情站点或子订阅地址时整条拒绝，避免把色情配置引入发现池。
+		for _, s := range res.Sites {
+			if filter.IsAdultSite(s) {
+				return nil
+			}
+		}
+		for _, u := range res.URLs {
+			if filter.IsAdultURL(u) {
+				return nil
+			}
+		}
+		src := &model.SourceConfig{
 			Name: siteName(candidate),
 			URL:  candidate,
 			Type: "subscription",
 		}
+		if filter.IsAdultSource(*src) {
+			return nil
+		}
+		return src
 	}
 	for _, u := range candidateURLs(candidate) {
+		if filter.IsAdultURL(u) {
+			continue
+		}
 		body, status, err := d.fetcher.FetchRaw(ctx, u, nil)
 		if err != nil || status != 200 {
 			continue
@@ -236,11 +272,15 @@ func (d *Discoverer) validate(ctx context.Context, candidate string) *model.Sour
 		if err := json.Unmarshal(body, &vl); err != nil || len(vl.List) == 0 {
 			continue
 		}
-		return &model.SourceConfig{
+		src := &model.SourceConfig{
 			Name: siteName(u),
 			URL:  u,
 			Type: "collect",
 		}
+		if filter.IsAdultSource(*src) {
+			continue
+		}
+		return src
 	}
 	return nil
 }
@@ -308,7 +348,15 @@ func Save(path string, sources []model.SourceConfig) error {
 	var doc struct {
 		Sources []model.SourceConfig `yaml:"sources"`
 	}
-	doc.Sources = sources
+	// 落盘前再次过滤成人色情源，确保 discovered.yaml 不被污染。
+	kept := make([]model.SourceConfig, 0, len(sources))
+	for _, s := range sources {
+		if filter.IsAdultSource(s) || filter.IsAdultURL(s.URL) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	doc.Sources = kept
 	data, err := yaml.Marshal(&doc)
 	if err != nil {
 		return err

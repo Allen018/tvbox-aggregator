@@ -159,6 +159,40 @@ func TestBuildSubscriptionCategoryExclusion(t *testing.T) {
 	}
 }
 
+func TestBuildSubscriptionAdultExclusion(t *testing.T) {
+	b := New("", "dist")
+	probes := map[string]*model.WhitelistProbe{
+		"http://wl-adult.com/api": {Alive: true},
+		"http://wl-ok.com/api":    {Alive: true},
+	}
+	sites := []model.Site{
+		{Name: "白名单影视", SourceURL: "http://wl-ok.com/api", Status: model.StatusOK, Tags: []string{"[国内直连]"}},
+		{Name: "🔞成人白名单", SourceURL: "http://wl-adult.com/api", Status: model.StatusOK, Tags: []string{"[国内直连]"}},
+		{Name: "正常热播影视", SourceURL: "http://ok.com/api", Status: model.StatusOK, Score: 5.0},
+		{Name: "🔞午夜剧场", SourceURL: "http://a1.com/api", Status: model.StatusOK, Score: 9.0},
+		{Name: "麻豆传媒", SourceURL: "http://a2.com/api", Status: model.StatusOK, Score: 9.0},
+		{Name: "资源站A", Key: "4k-av", SourceURL: "http://a3.com/api", Status: model.StatusOK, Score: 9.0},
+		{Name: "资源站B", API: "http://sex8.cc/api.php/provide/vod", SourceURL: "http://a4.com/api", Status: model.StatusOK, Score: 9.0},
+		{Name: "资源站C", Ext: "https://example.com/porn/list", Type: model.IntPtr(1), Status: model.StatusOK, Score: 9.0},
+		{Name: "资源站D", Categories: []string{"伦理片"}, Status: model.StatusOK, Score: 9.0},
+		{Name: "正常爬虫", SourceURL: "http://spider-ok.com/", Type: model.IntPtr(3), IsSpider: true},
+		{Name: "成人爬虫", SourceURL: "http://spider-adult.com/", Type: model.IntPtr(3), IsSpider: true, API: "csp_Madou"},
+	}
+	cfg := b.buildSubscription(sites, probes, 25)
+	if len(cfg.Sites) != 3 {
+		t.Fatalf("期望仅保留 3 个正常站点，实际 %d: %+v", len(cfg.Sites), cfg.Sites)
+	}
+	names := map[string]bool{}
+	for _, s := range cfg.Sites {
+		names[s.Name] = true
+	}
+	for _, want := range []string{"白名单影视", "正常热播影视", "正常爬虫"} {
+		if !names[want] {
+			t.Errorf("应保留 %q，实际保留: %v", want, names)
+		}
+	}
+}
+
 func TestBuildSubscriptionTopN(t *testing.T) {
 	b := New("", "dist")
 	var sites []model.Site

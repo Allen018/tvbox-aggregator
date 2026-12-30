@@ -29,6 +29,7 @@ import (
 	"tvbox-aggregator/internal/builder"
 	"tvbox-aggregator/internal/discover"
 	"tvbox-aggregator/internal/fetcher"
+	"tvbox-aggregator/internal/filter"
 	"tvbox-aggregator/internal/model"
 	"tvbox-aggregator/internal/tester"
 )
@@ -70,6 +71,17 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 		return err
 	}
 
+	// 源池与白名单入口先过滤成人色情源，避免其进入探测与诊断产物。
+	var removedAdult int
+	sources, removedAdult = filterAdultSources(sources)
+	if removedAdult > 0 {
+		log.Printf("已屏蔽成人色情源池条目 %d 个", removedAdult)
+	}
+	whitelist, removedAdult = filterAdultWhitelist(whitelist)
+	if removedAdult > 0 {
+		log.Printf("已屏蔽成人色情白名单条目 %d 个", removedAdult)
+	}
+
 	f := fetcher.New(fetchTimeout)
 	prober := tester.NewTTFBProber(f.Client(), probeTimeout)
 
@@ -105,6 +117,10 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 	} else {
 		discovered = promotedOnly(prevPool)
 	}
+	discovered, removedAdult = filterAdultSources(discovered)
+	if removedAdult > 0 {
+		log.Printf("已屏蔽成人色情发现源 %d 个", removedAdult)
+	}
 
 	// ---- 订阅式源处理：抓取配置 → 提取站点 → 合并入池 ----
 	extractedSources, subProbes := processSubscriptions(ctx, f, sources)
@@ -119,6 +135,11 @@ func run(sourcesPath, whitelistPath, discoverPath, discoveredOut, outDir, jarBas
 
 	// 合并源池：人工源 + 订阅提取站点 + 发现源
 	allSources := append(append(poolSources, extractedSources...), discovered...)
+	// 合并后最终兜底过滤，确保任何入口混入的成人色情源都不会进入探测与产物。
+	allSources, removedAdult = filterAdultSources(allSources)
+	if removedAdult > 0 {
+		log.Printf("合并后已屏蔽成人色情源 %d 个", removedAdult)
+	}
 	log.Printf("加载源池 %d 个（人工采集站 %d / 爬虫站 %d，订阅提取 %d，发现源 %d），白名单 %d 个",
 		len(allSources), countCollect(poolSources), countSpider(poolSources), len(extractedSources), len(discovered), len(whitelist))
 
@@ -240,6 +261,10 @@ func processSubscriptions(ctx context.Context, f *fetcher.Fetcher, sources []mod
 	var subSources []model.SourceConfig
 	for _, src := range sources {
 		if src.Type == "subscription" {
+			// 入口兜底：成人色情订阅源直接跳过，不发起抓取。
+			if filter.IsAdultSource(src) || filter.IsAdultURL(src.URL) {
+				continue
+			}
 			subSources = append(subSources, src)
 		}
 	}
@@ -300,14 +325,30 @@ func processSubscription(ctx context.Context, f *fetcher.Fetcher, src model.Sour
 		return nil, nil, probe
 	}
 	probe.Status = model.StatusOK
-	probe.Sites = len(res.Sites)
-	probe.URLs = len(res.URLs)
 
 	sites := make([]model.SourceConfig, 0, len(res.Sites))
+	blocked := 0
 	for _, s := range res.Sites {
-		sites = append(sites, toSubscriptionSite(s, src.URL))
+		siteSrc := toSubscriptionSite(s, src.URL)
+		if filter.IsAdultSite(s) || filter.IsAdultSource(siteSrc) {
+			blocked++
+			continue
+		}
+		sites = append(sites, siteSrc)
 	}
-	return sites, res.URLs, probe
+	if blocked > 0 {
+		log.Printf("订阅 %s 已屏蔽成人色情站点 %d 个", src.Name, blocked)
+	}
+	urls := make([]string, 0, len(res.URLs))
+	for _, u := range res.URLs {
+		if filter.IsAdultURL(u) {
+			continue
+		}
+		urls = append(urls, u)
+	}
+	probe.Sites = len(sites)
+	probe.URLs = len(urls)
+	return sites, urls, probe
 }
 
 // expandSubscriptionURLs 一层展开订阅地址列表中的子订阅地址，提取站点（限量 20 个）。
@@ -321,6 +362,9 @@ func expandSubscriptionURLs(ctx context.Context, f *fetcher.Fetcher, urls []stri
 	out := make([]model.SourceConfig, 0, 32)
 	count := 0
 	for u := range unique {
+		if filter.IsAdultURL(u) {
+			continue
+		}
 		if count >= 20 {
 			break
 		}
@@ -330,7 +374,11 @@ func expandSubscriptionURLs(ctx context.Context, f *fetcher.Fetcher, urls []stri
 			continue
 		}
 		for _, s := range res.Sites {
-			addExtracted(&out, seen, toSubscriptionSite(s, u))
+			siteSrc := toSubscriptionSite(s, u)
+			if filter.IsAdultSite(s) || filter.IsAdultSource(siteSrc) {
+				continue
+			}
+			addExtracted(&out, seen, siteSrc)
 		}
 	}
 	return out
@@ -341,6 +389,10 @@ func expandSubscriptionURLs(ctx context.Context, f *fetcher.Fetcher, urls []stri
 // 避免同一订阅的冗余站点挤占名额、降低多样性）。
 func addExtracted(dst *[]model.SourceConfig, seen map[string]bool, src model.SourceConfig) {
 	if src.Name == "" || src.URL == "" {
+		return
+	}
+	// 订阅提取入口的统一成人色情源拦截。
+	if filter.IsAdultSource(src) {
 		return
 	}
 	// 优先以客户端主键 key 去重；缺失时退化为 name+url，爬虫站再附加 jar 区分。
@@ -564,18 +616,50 @@ func loadDiscovered(path string) []model.SourceConfig {
 		log.Printf("发现源池解析失败（忽略，本轮重新发现）: %v", err)
 		return nil
 	}
-	return cfg.Sources
+	kept, removed := filterAdultSources(cfg.Sources)
+	if removed > 0 {
+		log.Printf("已屏蔽上轮发现池中的成人色情源 %d 个", removed)
+	}
+	return kept
 }
 
 // promotedOnly 只保留观察期中已晋升的发现源，避免未观察完成的候选进入产物。
 func promotedOnly(sources []model.SourceConfig) []model.SourceConfig {
 	out := make([]model.SourceConfig, 0, len(sources))
 	for _, s := range sources {
-		if s.Promoted {
+		if s.Promoted && !filter.IsAdultSource(s) {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// filterAdultSources 过滤成人色情源配置，返回保留列表与被屏蔽数量。
+func filterAdultSources(sources []model.SourceConfig) ([]model.SourceConfig, int) {
+	kept := make([]model.SourceConfig, 0, len(sources))
+	removed := 0
+	for _, s := range sources {
+		if filter.IsAdultSource(s) {
+			removed++
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept, removed
+}
+
+// filterAdultWhitelist 过滤成人色情白名单条目，返回保留列表与被屏蔽数量。
+func filterAdultWhitelist(entries []model.WhitelistEntry) ([]model.WhitelistEntry, int) {
+	kept := make([]model.WhitelistEntry, 0, len(entries))
+	removed := 0
+	for _, e := range entries {
+		if filter.IsAdultWhitelist(e) {
+			removed++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, removed
 }
 
 func isWhitelisted(src model.SourceConfig, wlURLs map[string]model.WhitelistEntry) bool {

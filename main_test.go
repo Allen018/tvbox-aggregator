@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"tvbox-aggregator/internal/fetcher"
 	"tvbox-aggregator/internal/model"
 )
 
@@ -41,8 +44,10 @@ func TestRunEndToEnd(t *testing.T) {
 		case r.URL.Path == "/home":
 			io.WriteString(w, "OK") // 白名单存活探测目标
 		case r.URL.Path == "/sub.json":
-			// 订阅式源配置：含一个 type 3 爬虫站与全局 spider
-			io.WriteString(w, `{"spider":"./x.jar","sites":[{"key":"sk","name":"订阅动漫站","type":3,"api":"csp_DouDouGuard"}]}`)
+			// 订阅式源配置：含一个 type 3 爬虫站、全局 spider 与一个成人色情站（应被屏蔽）
+			io.WriteString(w, `{"spider":"./x.jar","sites":[`+
+				`{"key":"sk","name":"订阅动漫站","type":3,"api":"csp_DouDouGuard"},`+
+				`{"key":"4k-av","name":"💓‍4k-av","type":3,"api":"csp_Adult"}]}`)
 		case r.URL.Path == "/":
 			io.WriteString(w, "OK") // 爬虫站延迟探测目标
 		case r.URL.Path == "/forbidden":
@@ -69,7 +74,10 @@ sources:
   - name: "模拟订阅源"
     url: "%s/sub.json"
     type: subscription
-`, srv.URL, srv.URL, srv.URL)
+  - name: "🔞午夜成人影院"
+    url: "%s/api.php/provide/vod"
+    type: collect
+`, srv.URL, srv.URL, srv.URL, srv.URL)
 
 	whitelistContent := fmt.Sprintf(`whitelist:
   - name: "模拟国内影视"
@@ -127,10 +135,13 @@ sources:
 	}
 	// 严格客户端兼容性校验，防止再次产出 TVBox 无法加载的配置
 	validateTVBoxCompatibility(t, &sub)
-	// 清洗：封锁站不应出现
+	// 清洗：封锁站与成人色情源不应出现
 	for _, s := range sub.Sites {
 		if strings.Contains(s.Name, "封锁") {
 			t.Errorf("清洗后不应包含封锁站: %q", s.Name)
+		}
+		if strings.Contains(s.Name, "4k-av") || strings.Contains(s.Name, "🔞") || s.Key == "4k-av" {
+			t.Errorf("清洗后不应包含成人色情源: %+v", s)
 		}
 	}
 
@@ -168,6 +179,10 @@ sources:
 	if len(rep.Whitelist) != 1 || !rep.Whitelist[0].Alive {
 		t.Errorf("白名单应探测存活: %+v", rep.Whitelist)
 	}
+	// 诊断产物同样不应出现成人色情源
+	if strings.Contains(string(statusData), "4k-av") || strings.Contains(string(statusData), "🔞") {
+		t.Error("status.json 不应包含成人色情源")
+	}
 	// 订阅提取的爬虫站延迟探测结果应纳入诊断（含 TTFB）
 	var spiderResult *model.TestResult
 	for _, r := range rep.Sources {
@@ -195,6 +210,75 @@ sources:
 		t.Error("status.json 应包含订阅抓取诊断")
 	} else if subProbe.Status != model.StatusOK || subProbe.Sites != 1 {
 		t.Errorf("订阅诊断错误: %+v", subProbe)
+	}
+}
+
+func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sub.json":
+			io.WriteString(w, `{
+				"spider": "./x.jar",
+				"sites": [
+					{"key":"ok1","name":"正常订阅站","type":3,"api":"csp_Normal"},
+					{"key":"4k-av","name":"💓‍4k-av","type":3,"api":"csp_Adult"},
+					{"key":"adult2","name":"🔞午夜剧场","type":1,"api":"http://normal.example/api.php/provide/vod"}
+				]
+			}`)
+		case "/parent.json":
+			io.WriteString(w, `{"urls":[
+				{"url": "`+srv.URL+`/child.json"},
+				{"url": "http://sex8.cc/sub.json"}
+			]}`)
+		case "/child.json":
+			io.WriteString(w, `{
+				"sites": [
+					{"key":"ok2","name":"正常子订阅站","type":1,"api":"http://child.example/api.php/provide/vod"},
+					{"key":"adult3","name":"安全名称","type":1,"api":"http://example.com/porn/api.php/provide/vod"}
+				]
+			}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	f := fetcher.New(5 * time.Second)
+	adultSubURL := srv.URL + "/porn/sub.json"
+	sources := []model.SourceConfig{
+		{Name: "测试订阅", URL: srv.URL + "/sub.json", Type: "subscription"},
+		{Name: "测试多仓", URL: srv.URL + "/parent.json", Type: "subscription"},
+		{Name: "普通订阅", URL: adultSubURL, Type: "subscription"},
+	}
+	extracted, probes := processSubscriptions(context.Background(), f, sources)
+	if len(extracted) != 2 {
+		t.Fatalf("期望仅保留 2 个正常站点，实际 %d: %+v", len(extracted), extracted)
+	}
+	names := map[string]bool{}
+	for _, s := range extracted {
+		names[s.Name] = true
+	}
+	for _, want := range []string{"正常订阅站", "正常子订阅站"} {
+		if !names[want] {
+			t.Errorf("应保留 %q，实际保留: %v", want, names)
+		}
+	}
+	for _, s := range extracted {
+		if s.Key == "4k-av" || s.Name == "🔞午夜剧场" || s.Key == "adult3" {
+			t.Errorf("成人色情站点不应被提取: %+v", s)
+		}
+	}
+	probe := probes[srv.URL+"/sub.json"]
+	if probe == nil || probe.Status != model.StatusOK || probe.Sites != 1 || probe.URLs != 0 {
+		t.Errorf("订阅诊断未反映过滤结果: %+v", probe)
+	}
+	parentProbe := probes[srv.URL+"/parent.json"]
+	if parentProbe == nil || parentProbe.Status != model.StatusOK || parentProbe.Sites != 0 || parentProbe.URLs != 1 {
+		t.Errorf("多仓订阅诊断未反映成人子地址过滤结果: %+v", parentProbe)
+	}
+	if probes[adultSubURL] != nil {
+		t.Errorf("成人色情订阅 URL 不应被抓取或纳入诊断: %+v", probes[adultSubURL])
 	}
 }
 

@@ -110,6 +110,60 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsAdult(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sub-adult-site.json":
+			io.WriteString(w, `{"sites":[{"key":"k","name":"🔞午夜剧场","type":1,"api":"http://a.com/api.php/provide/vod"}]}`)
+		case "/sub-adult-url.json":
+			io.WriteString(w, `{"urls":[{"url":"http://sex8.cc/sub.json"}]}`)
+		case "/sub-ok.json":
+			io.WriteString(w, `{"sites":[{"key":"k","name":"正常影视","type":1,"api":"http://a.com/api.php/provide/vod"}]}`)
+		default:
+			if strings.Contains(r.URL.Path, "provide/vod") {
+				io.WriteString(w, vodJSON)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	d := New(Config{}, fetcher.New(10*time.Second), "")
+	// 候选 URL 本身命中成人特征：即使端点返回合法 JSON 也应拒绝
+	if src := d.validate(context.Background(), srv.URL+"/porn/motif/api.php/provide/vod"); src != nil {
+		t.Errorf("成人色情候选 URL 不应通过验证: %+v", src)
+	}
+	// 订阅配置内含成人色情站点：整条拒绝
+	if src := d.validate(context.Background(), srv.URL+"/sub-adult-site.json"); src != nil {
+		t.Errorf("含成人站点的订阅不应通过验证: %+v", src)
+	}
+	// 订阅配置内含成人色情子订阅地址：整条拒绝
+	if src := d.validate(context.Background(), srv.URL+"/sub-adult-url.json"); src != nil {
+		t.Errorf("含成人子地址的订阅不应通过验证: %+v", src)
+	}
+	// 正常订阅配置不受影响
+	src := d.validate(context.Background(), srv.URL+"/sub-ok.json")
+	if src == nil || src.Type != "subscription" {
+		t.Errorf("正常订阅应通过验证，实际 %+v", src)
+	}
+}
+
+func TestRunFiltersAdultPool(t *testing.T) {
+	d := New(Config{MaxSources: 10}, fetcher.New(10*time.Second), "")
+	prev := []model.SourceConfig{
+		{Name: "🔞午夜剧场", URL: "http://example.com/porn/sub.json", Type: "subscription", Promoted: true},
+		{Name: "正常历史源", URL: "http://sex8.cc/api.php/provide/vod", Type: "collect", Promoted: true},
+	}
+	promoted, pool, err := d.Run(context.Background(), map[string]bool{}, prev)
+	if err != nil {
+		t.Fatalf("Run 报错: %v", err)
+	}
+	if len(promoted) != 0 || len(pool) != 0 {
+		t.Errorf("成人色情历史源应被剔除，实际 promoted=%+v pool=%+v", promoted, pool)
+	}
+}
+
 func TestGitHubChannelNoToken(t *testing.T) {
 	d := New(Config{GitHub: GitHubConfig{Enabled: true}}, fetcher.New(10*time.Second), "")
 	if _, err := d.githubChannel(context.Background()); err == nil {
@@ -270,6 +324,7 @@ func TestSaveLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "discovered.yaml")
 	sources := []model.SourceConfig{
 		{Name: "发现·a.com", URL: "http://a.com/motif/api.php/provide/vod", Type: "collect"},
+		{Name: "🔞午夜剧场", URL: "http://sex8.cc/sub.json", Type: "subscription"},
 	}
 	if err := Save(path, sources); err != nil {
 		t.Fatalf("Save 报错: %v", err)
@@ -280,6 +335,9 @@ func TestSaveLoad(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "发现·a.com") {
 		t.Error("保存内容缺少源信息")
+	}
+	if strings.Contains(string(data), "sex8.cc") || strings.Contains(string(data), "🔞") {
+		t.Error("保存内容不应包含成人色情源")
 	}
 	// 与 main.go loadDiscovered 同格式可解析
 	var doc struct {
