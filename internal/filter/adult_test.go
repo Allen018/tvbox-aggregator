@@ -111,6 +111,8 @@ func TestIsAdultURL(t *testing.T) {
 		"https://example.com/onlyfans/user",
 		"https://javdb.com/v/abc",
 		"https://www.onlyfans.com/user",
+		"https://naixxzy.com/api.php/provide/vod/",
+		"https://jkunzyapi.com/api.php/provide/vod/",
 	}
 	for _, u := range adult {
 		if !IsAdultURL(u) {

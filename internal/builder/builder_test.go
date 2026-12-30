@@ -159,6 +159,30 @@ func TestBuildSubscriptionCategoryExclusion(t *testing.T) {
 	}
 }
 
+func TestBuildSubscriptionNonVodCategoryExclusion(t *testing.T) {
+	b := New("", "dist")
+	sites := []model.Site{
+		{Name: "🎬热播┃影视", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://ok.com/"},
+		{Name: "呦呦 • DJ", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s1.com/"},
+		{Name: "世界 • 听书", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s2.com/"},
+		{Name: "养生 • 知识", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s3.com/"},
+		{Name: "童趣 • 儿童", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s4.com/"},
+		{Name: "👼宝宝┃儿歌", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s5.com/"},
+		{Name: "蜻蜓 • FM", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s6.com/"},
+		{Name: "通用影视", Categories: []string{"听书"}, Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s7.com/"},
+		{Name: "通用影视二", Key: "normal", API: "https://example.com/dj/list", Type: model.IntPtr(1), Status: model.StatusOK, SourceURL: "http://s8.com/"},
+	}
+	cfg := b.buildSubscription(sites, nil, 25)
+	if len(cfg.Sites) != 2 {
+		t.Fatalf("期望仅保留 2 个影视源，实际 %d: %+v", len(cfg.Sites), cfg.Sites)
+	}
+	for _, s := range cfg.Sites {
+		if s.Name != "🎬热播┃影视" && s.Name != "通用影视二" {
+			t.Errorf("不应保留非影视点播源: %q", s.Name)
+		}
+	}
+}
+
 func TestBuildSubscriptionAdultExclusion(t *testing.T) {
 	b := New("", "dist")
 	probes := map[string]*model.WhitelistProbe{

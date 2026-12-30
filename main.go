@@ -261,8 +261,8 @@ func processSubscriptions(ctx context.Context, f *fetcher.Fetcher, sources []mod
 	var subSources []model.SourceConfig
 	for _, src := range sources {
 		if src.Type == "subscription" {
-			// 入口兜底：成人色情订阅源直接跳过，不发起抓取。
-			if filter.IsAdultSource(src) || filter.IsAdultURL(src.URL) {
+			// 入口兜底：成人色情/非影视点播订阅源直接跳过，不发起抓取。
+			if filter.IsAdultSource(src) || filter.IsAdultURL(src.URL) || filter.IsNonVodSource(src) {
 				continue
 			}
 			subSources = append(subSources, src)
@@ -327,17 +327,24 @@ func processSubscription(ctx context.Context, f *fetcher.Fetcher, src model.Sour
 	probe.Status = model.StatusOK
 
 	sites := make([]model.SourceConfig, 0, len(res.Sites))
-	blocked := 0
+	blocked, blockedNonVod := 0, 0
 	for _, s := range res.Sites {
 		siteSrc := toSubscriptionSite(s, src.URL)
 		if filter.IsAdultSite(s) || filter.IsAdultSource(siteSrc) {
 			blocked++
 			continue
 		}
+		if filter.IsNonVodSite(s) || filter.IsNonVodSource(siteSrc) {
+			blockedNonVod++
+			continue
+		}
 		sites = append(sites, siteSrc)
 	}
 	if blocked > 0 {
 		log.Printf("订阅 %s 已屏蔽成人色情站点 %d 个", src.Name, blocked)
+	}
+	if blockedNonVod > 0 {
+		log.Printf("订阅 %s 已屏蔽非影视点播站点 %d 个", src.Name, blockedNonVod)
 	}
 	urls := make([]string, 0, len(res.URLs))
 	for _, u := range res.URLs {
@@ -375,7 +382,7 @@ func expandSubscriptionURLs(ctx context.Context, f *fetcher.Fetcher, urls []stri
 		}
 		for _, s := range res.Sites {
 			siteSrc := toSubscriptionSite(s, u)
-			if filter.IsAdultSite(s) || filter.IsAdultSource(siteSrc) {
+			if filter.IsAdultSite(s) || filter.IsAdultSource(siteSrc) || filter.IsNonVodSite(s) || filter.IsNonVodSource(siteSrc) {
 				continue
 			}
 			addExtracted(&out, seen, siteSrc)
@@ -391,8 +398,8 @@ func addExtracted(dst *[]model.SourceConfig, seen map[string]bool, src model.Sou
 	if src.Name == "" || src.URL == "" {
 		return
 	}
-	// 订阅提取入口的统一成人色情源拦截。
-	if filter.IsAdultSource(src) {
+	// 订阅提取入口的统一成人色情源与非影视点播源拦截。
+	if filter.IsAdultSource(src) || filter.IsNonVodSource(src) {
 		return
 	}
 	// 优先以客户端主键 key 去重；缺失时退化为 name+url，爬虫站再附加 jar 区分。

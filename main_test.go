@@ -223,7 +223,9 @@ func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
 				"sites": [
 					{"key":"ok1","name":"正常订阅站","type":3,"api":"csp_Normal"},
 					{"key":"4k-av","name":"💓‍4k-av","type":3,"api":"csp_Adult"},
-					{"key":"adult2","name":"🔞午夜剧场","type":1,"api":"http://normal.example/api.php/provide/vod"}
+					{"key":"adult2","name":"🔞午夜剧场","type":1,"api":"http://normal.example/api.php/provide/vod"},
+					{"key":"呦呦DJ","name":"呦呦 • DJ","type":3,"api":"csp_Djuu"},
+					{"key":"世界听书","name":"世界 • 听书","type":3,"api":"csp_TingShijie"}
 				]
 			}`)
 		case "/parent.json":
@@ -235,7 +237,9 @@ func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
 			io.WriteString(w, `{
 				"sites": [
 					{"key":"ok2","name":"正常子订阅站","type":1,"api":"http://child.example/api.php/provide/vod"},
-					{"key":"adult3","name":"安全名称","type":1,"api":"http://example.com/porn/api.php/provide/vod"}
+					{"key":"adult3","name":"安全名称","type":1,"api":"http://example.com/porn/api.php/provide/vod"},
+					{"key":"童趣","name":"童趣 • 儿童","type":3,"api":"csp_TongQu"},
+					{"key":"养生堂","name":"养生 • 知识","type":3,"api":"csp_YST"}
 				]
 			}`)
 		default:
@@ -250,6 +254,7 @@ func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
 		{Name: "测试订阅", URL: srv.URL + "/sub.json", Type: "subscription"},
 		{Name: "测试多仓", URL: srv.URL + "/parent.json", Type: "subscription"},
 		{Name: "普通订阅", URL: adultSubURL, Type: "subscription"},
+		{Name: "世界 • 听书", URL: srv.URL + "/audio.json", Type: "subscription"},
 	}
 	extracted, probes := processSubscriptions(context.Background(), f, sources)
 	if len(extracted) != 2 {
@@ -268,6 +273,9 @@ func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
 		if s.Key == "4k-av" || s.Name == "🔞午夜剧场" || s.Key == "adult3" {
 			t.Errorf("成人色情站点不应被提取: %+v", s)
 		}
+		if s.Name == "呦呦 • DJ" || s.Name == "世界 • 听书" || s.Name == "童趣 • 儿童" || s.Name == "养生 • 知识" {
+			t.Errorf("非影视点播站点不应被提取: %+v", s)
+		}
 	}
 	probe := probes[srv.URL+"/sub.json"]
 	if probe == nil || probe.Status != model.StatusOK || probe.Sites != 1 || probe.URLs != 0 {
@@ -279,6 +287,9 @@ func TestProcessSubscriptionsFiltersAdult(t *testing.T) {
 	}
 	if probes[adultSubURL] != nil {
 		t.Errorf("成人色情订阅 URL 不应被抓取或纳入诊断: %+v", probes[adultSubURL])
+	}
+	if probes[srv.URL+"/audio.json"] != nil {
+		t.Errorf("听书订阅源不应被抓取或纳入诊断: %+v", probes[srv.URL+"/audio.json"])
 	}
 }
 

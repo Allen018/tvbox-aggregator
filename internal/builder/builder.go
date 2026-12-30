@@ -20,49 +20,9 @@ import (
 // defaultTopN 订阅源默认收录数量（与 config/sources.yaml 的 top_n 保持一致）。
 const defaultTopN = 80
 
-// excludeCategoryKeywords 订阅清洗：排除的内容类别关键词。
-// 覆盖教育、网盘、磁力、相声、小品、音乐、戏曲、体育、央视/直播、工具/存储等非影视点播内容。
-// 通用影视源（名称不含排除关键词）予以保留。
-var excludeCategoryKeywords = []string{
-	// 教育
-	"教育", "课堂", "小学", "初中", "高中", "少儿", "启蒙", "教学",
-	// 网盘
-	"网盘", "云盘", "夸克", "夸父", "百度云", "阿里云盘", "alist", "alips", "分享", "聚盘", "盘他",
-	// 磁力
-	"磁力", "6v",
-	// 相声
-	"相声",
-	// 小品
-	"小品",
-	// 音乐
-	"音乐", "mv", "ktv", "音悦台", "酷狗", "歌词", "有声",
-	// 戏曲
-	"戏曲",
-	// 体育
-	"体育", "看球", "足球", "篮球", "赛事",
-	// 央视/直播
-	"央视", "直播",
-	// 工具/存储
-	"本地存储", "云搜", "小纸条", "Up搜",
-	// 哔哩系 / 推送 / 搜索类（非点播影视源）
-	"哔哩", "推送", "搜索",
-	// 网盘类：泛匹配“盘”字（四盘/多盘/网盘等）与已知网盘系列“玩偶”
-	"盘", "玩偶",
-	// 非点播工具/商店类
-	"应用", "應用", "商店", "急救", "配置中心", "设置", "工具箱", "书架", "小说", "漫画",
-	// 教程/下载工具/直播转点播
-	"教程", "迅雷", "直播", "转点播",
-}
-
-// isExcludedCategory 判断站点名称是否属于排除的内容类别（大小写不敏感）。
+// isExcludedCategory 判断站点名称是否属于排除的非影视点播类别（大小写不敏感）。
 func isExcludedCategory(name string) bool {
-	lower := strings.ToLower(name)
-	for _, k := range excludeCategoryKeywords {
-		if strings.Contains(lower, k) {
-			return true
-		}
-	}
-	return false
+	return filter.IsNonVodText(name)
 }
 
 // webDiskAPIPrefixes 已知网盘类 csp 类名前缀。
@@ -414,9 +374,9 @@ func (b *Builder) buildSubscription(sites []model.Site, probes map[string]*model
 		if filter.IsAdultSite(s) {
 			continue
 		}
-		// 内容类别 + 网盘站 + 非点播工具站识别（名称+key/api/ext 三层）
+		// 内容类别 + 网盘站 + 非点播工具站识别（名称/key/分类 + api/ext 三层）
 		// 部分站点的排除关键词在 key 里而 name 被美化过，两者都要检查。
-		if isExcludedCategory(s.Name+" "+s.Key) || isWebDisk(s) || isNonVod(s) {
+		if filter.IsNonVodSite(s) || isWebDisk(s) || isNonVod(s) {
 			continue
 		}
 		// 爬虫站：用内部标记判断，不能用 type（JSON CMS 也是 type 1）

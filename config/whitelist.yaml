@@ -16,16 +16,6 @@ whitelist:
     type: 1
     note: "原项目简洁版常用源，JSON CMS"
 
-  - name: "保底-奶香采集"
-    url: "https://naixxzy.com/api.php/provide/vod/"
-    type: 1
-    note: "原项目简洁版常用源，JSON CMS"
-
-  - name: "保底-鸡坤采集"
-    url: "https://jkunzyapi.com/api.php/provide/vod/"
-    type: 1
-    note: "原项目简洁版常用源，JSON CMS"
-
   - name: "保底-魔都采集"
     url: "https://www.mdzyapi.com/api.php/provide/vod/?ac=list"
     type: 1

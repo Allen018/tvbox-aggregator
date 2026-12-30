@@ -46,6 +46,8 @@ var adultSubstrings = []string{
 	"empflix", "javbus", "javdb", "javlibrary", "javhd", "jable", "missav", "supjav",
 	"njav", "manyvids", "avtb", "avmoo", "hanime", "nhentai", "e-hentai", "exhentai",
 	"sehuatang", "98tang", "caoliu", "t66y", "sis001", "sex8", "sexinsex", "madou", "tangxin",
+	// 已知伪装成普通采集站的成人源域名 / 特征词
+	"naixxzy", "jkunzy", "抖阴",
 }
 
 var (
